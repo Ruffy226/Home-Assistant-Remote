@@ -1,0 +1,328 @@
+################################################################################
+# HA Bedside Remote — ESPHome Configuration
+# Hardware: ESP32-S3WROOM1 N16R8 | ST7789 2.4" TFT | XPT2046 Touch | ADXL345
+# See docs/pin-assignments.md for full wiring reference
+################################################################################
+
+substitutions:
+  device_name: ha-bedside-remote
+  friendly_name: "HA Bedside Remote"
+  # Display timeout before backlight off (seconds)
+  display_timeout: "15"
+  # Night mode dim level (0.0–1.0)
+  night_brightness: "0.15"
+  # Full brightness level (0.0–1.0)
+  full_brightness: "1.0"
+  # Night mode start hour (24h)
+  night_mode_start: "21"
+  # Night mode end hour (24h)
+  night_mode_end: "7"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: 600
+    then:
+      - light.turn_on:
+          id: backlight
+          brightness: !lambda "return id(is_night_mode) ? ${night_brightness} : ${full_brightness};"
+      - script.execute: display_timeout_script
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP32S3_DEFAULT_CPU_FREQ_240: "y"
+      CONFIG_ESP32_S3_BOX_BOARD: "n"
+      # Enable PSRAM (Octal, 80MHz)
+      CONFIG_SPIRAM: "y"
+      CONFIG_SPIRAM_MODE_OCT: "y"
+      CONFIG_SPIRAM_SPEED_80M: "y"
+      CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY: "y"
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+# WiFi & API
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  fast_connect: true
+  ap:
+    ssid: "${friendly_name} Fallback"
+    password: !secret ap_password
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+logger:
+  level: INFO
+  baud_rate: 115200
+
+################################################################################
+# GLOBALS
+################################################################################
+globals:
+  - id: is_night_mode
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+  - id: display_on
+    type: bool
+    restore_value: false
+    initial_value: "true"
+
+  - id: sleep_timer_minutes
+    type: int
+    restore_value: false
+    initial_value: "0"
+
+################################################################################
+# SPI BUS — Display & Touch
+################################################################################
+spi:
+  - id: spi_bus
+    clk_pin: GPIO12
+    mosi_pin: GPIO11
+    miso_pin: GPIO13
+
+################################################################################
+# I2C BUS — ADXL345
+################################################################################
+i2c:
+  - id: i2c_bus
+    sda: GPIO17
+    scl: GPIO18
+    scan: true
+    frequency: 400kHz
+
+################################################################################
+# DISPLAY — ST7789 2.4" TFT (landscape 320x240)
+################################################################################
+display:
+  - platform: ili9xxx
+    id: tft_display
+    model: st7789v
+    spi_id: spi_bus
+    cs_pin: GPIO10
+    dc_pin: GPIO8
+    reset_pin: GPIO14
+    rotation: 90        # Landscape orientation
+    width: 320
+    height: 240
+    update_interval: never
+    auto_clear_enabled: false
+    lambda: |-
+      // LVGL handles all rendering; this lambda intentionally left empty
+
+################################################################################
+# TOUCHSCREEN — XPT2046
+################################################################################
+touchscreen:
+  - platform: xpt2046
+    id: touch
+    spi_id: spi_bus
+    cs_pin: GPIO9
+    interrupt_pin: GPIOXX   # Optional IRQ — wire XPT2046 IRQ to free GPIO or remove
+    update_interval: 50ms
+    threshold: 400
+    calibration:
+      x_min: 230
+      x_max: 3800
+      y_min: 230
+      y_max: 3800
+    transform:
+      mirror_x: false
+      mirror_y: false
+      swap_xy: true   # Swap for landscape rotation
+    on_touch:
+      - lambda: |-
+          ESP_LOGI("touch", "Touch at x=%d y=%d", touch.x, touch.y);
+      - script.execute: display_wake_script
+
+################################################################################
+# BACKLIGHT — PWM via LEDC
+################################################################################
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO15
+    frequency: 1000Hz
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: "${friendly_name} Backlight"
+    output: backlight_pwm
+    default_transition_length: 500ms
+    restore_mode: RESTORE_DEFAULT_ON
+
+################################################################################
+# ADXL345 — Wake on Motion
+################################################################################
+sensor:
+  # --- ADXL345 accelerometer axes (used internally for motion detection) ---
+  - platform: adxl345
+    address: 0x53
+    i2c_id: i2c_bus
+    x:
+      name: "${friendly_name} Accel X"
+      id: accel_x
+      internal: true
+    y:
+      name: "${friendly_name} Accel Y"
+      id: accel_y
+      internal: true
+    z:
+      name: "${friendly_name} Accel Z"
+      id: accel_z
+      internal: true
+    update_interval: 100ms
+
+  # --- Battery voltage via ADC voltage divider (100k/100k) ---
+  - platform: adc
+    id: battery_adc
+    pin: GPIO7
+    name: "${friendly_name} Battery Voltage"
+    attenuation: 12dB
+    update_interval: 60s
+    unit_of_measurement: "V"
+    accuracy_decimals: 2
+    filters:
+      - multiply: 2.0          # Divider halves Vbat, restore actual voltage
+      - sliding_window_moving_average:
+          window_size: 5
+          send_every: 1
+    on_value:
+      then:
+        - component.update: battery_level
+
+  # --- Battery percentage derived from voltage ---
+  - platform: template
+    id: battery_level
+    name: "${friendly_name} Battery Level"
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    device_class: battery
+    lambda: |-
+      float voltage = id(battery_adc).state;
+      // LiPo: 4.2V = 100%, 3.0V = 0%
+      float pct = (voltage - 3.0f) / (4.2f - 3.0f) * 100.0f;
+      return clamp(pct, 0.0f, 100.0f);
+    update_interval: 60s
+
+################################################################################
+# MOTION BINARY SENSOR — ADXL345 INT1
+################################################################################
+binary_sensor:
+  # Wake-on-motion from ADXL345 hardware interrupt
+  - platform: gpio
+    id: motion_wake
+    pin:
+      number: GPIO16
+      mode:
+        input: true
+        pulldown: true
+      inverted: false
+    name: "${friendly_name} Motion"
+    device_class: motion
+    filters:
+      - delayed_off: 2s
+    on_press:
+      then:
+        - script.execute: display_wake_script
+
+  # Charging status from TP4056 CHRG pin (LOW = charging)
+  - platform: gpio
+    id: charging_status
+    pin:
+      number: GPIO6
+      mode:
+        input: true
+        pullup: true
+      inverted: true          # Active low → invert so true = charging
+    name: "${friendly_name} Charging"
+    device_class: battery_charging
+    filters:
+      - delayed_on: 500ms
+      - delayed_off: 500ms
+
+################################################################################
+# SCRIPTS
+################################################################################
+script:
+  # Wakes the display and resets the sleep timer
+  - id: display_wake_script
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: "return !id(display_on);"
+          then:
+            - globals.set:
+                id: display_on
+                value: "true"
+            - light.turn_on:
+                id: backlight
+                brightness: !lambda "return id(is_night_mode) ? ${night_brightness} : ${full_brightness};"
+      - script.execute: display_timeout_script
+
+  # Auto-sleep: turns off backlight after timeout
+  - id: display_timeout_script
+    mode: restart
+    then:
+      - delay: !lambda "return ${display_timeout} * 1000;"
+      - light.turn_off:
+          id: backlight
+          transition_length: 1s
+      - globals.set:
+          id: display_on
+          value: "false"
+
+################################################################################
+# TIME — for night mode detection
+################################################################################
+time:
+  - platform: homeassistant
+    id: ha_time
+    on_time:
+      # Enter night mode
+      - hours: ${night_mode_start}
+        minutes: 0
+        seconds: 0
+        then:
+          - globals.set:
+              id: is_night_mode
+              value: "true"
+          - if:
+              condition:
+                lambda: "return id(display_on);"
+              then:
+                - light.turn_on:
+                    id: backlight
+                    brightness: ${night_brightness}
+      # Exit night mode
+      - hours: ${night_mode_end}
+        minutes: 0
+        seconds: 0
+        then:
+          - globals.set:
+              id: is_night_mode
+              value: "false"
+
+################################################################################
+# LVGL — UI (defined in lvgl-ui.yaml via packages)
+################################################################################
+packages:
+  lvgl_ui: !include lvgl-ui.yaml

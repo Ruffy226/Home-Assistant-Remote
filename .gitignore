@@ -1,0 +1,13 @@
+# ESPHome build artifacts
+.esphome/
+
+# Secrets — never commit real credentials
+secrets.yaml
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/settings.json
+*.swp

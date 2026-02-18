@@ -1,0 +1,435 @@
+################################################################################
+# LVGL UI Configuration — HA Bedside Remote
+# 320x240 landscape, touch-friendly, PSRAM frame buffers
+################################################################################
+
+lvgl:
+  displays:
+    - tft_display
+  touchscreens:
+    - touch
+
+  # Use PSRAM for double-buffered rendering
+  buffer_size: 25%   # 25% of display = ~19KB per buffer; PSRAM handles it
+
+  color_depth: 16
+  bg_color: 0x000000
+  text_font: montserrat_20
+
+  # Default theme tweaks for dark bedside UI
+  theme:
+    style_def:
+      - styles:
+          - id: dark_bg
+            bg_color: 0x111111
+            bg_opa: COVER
+
+  on_idle:
+    timeout: 15s
+    then:
+      - script.execute: display_timeout_script
+
+  # ---- ROOT PAGE ----
+  pages:
+    - id: main_page
+      bg_color: 0x0D0D0D
+      widgets:
+
+        # ==============================================================
+        # TOP STATUS BAR (height 28px)
+        # ==============================================================
+        - obj:
+            id: status_bar
+            x: 0
+            y: 0
+            width: 320
+            height: 28
+            bg_color: 0x1A1A2E
+            border_width: 0
+            pad_all: 0
+            widgets:
+
+              # Battery icon + percentage
+              - label:
+                  id: lbl_battery
+                  x: 4
+                  y: 4
+                  text_color: 0xFFFFFF
+                  text_font: montserrat_14
+                  text: "Batt: --%"
+                  update_interval: 30s
+                  lambda: |-
+                    int pct = (int)id(battery_level).state;
+                    if (isnan(id(battery_level).state)) {
+                      lv_label_set_text(obj, "Batt: --%");
+                    } else {
+                      char buf[16];
+                      snprintf(buf, sizeof(buf), "Batt: %d%%", pct);
+                      lv_label_set_text(obj, buf);
+                    }
+
+              # Charging indicator
+              - label:
+                  id: lbl_charging
+                  x: 90
+                  y: 4
+                  text_color: 0x00E676
+                  text_font: montserrat_14
+                  text: ""
+                  lambda: |-
+                    lv_label_set_text(obj, id(charging_status).state ? "⚡ Charging" : "");
+
+              # Time display
+              - label:
+                  id: lbl_time
+                  x: 200
+                  y: 4
+                  text_color: 0xBBBBBB
+                  text_font: montserrat_14
+                  text: "--:--"
+                  update_interval: 30s
+                  lambda: |-
+                    auto t = id(ha_time).now();
+                    if (t.is_valid()) {
+                      char buf[8];
+                      snprintf(buf, sizeof(buf), "%02d:%02d", t.hour, t.minute);
+                      lv_label_set_text(obj, buf);
+                    }
+
+        # ==============================================================
+        # LIGHTS PANEL (left column)
+        # ==============================================================
+        - obj:
+            id: panel_lights
+            x: 4
+            y: 32
+            width: 150
+            height: 204
+            bg_color: 0x1A1A2E
+            radius: 10
+            border_width: 0
+            widgets:
+
+              - label:
+                  x: 8
+                  y: 6
+                  text: "LIGHTS"
+                  text_color: 0x888888
+                  text_font: montserrat_14
+
+              # Bedroom Light toggle button
+              - button:
+                  id: btn_bedroom_light
+                  x: 8
+                  y: 26
+                  width: 134
+                  height: 48
+                  checkable: true
+                  bg_color: 0x2E2E4A
+                  checked:
+                    bg_color: 0xF9A825
+                  on_click:
+                    - homeassistant.service:
+                        service: light.toggle
+                        data:
+                          entity_id: light.bedroom
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "Bedroom"
+                        text_color: 0xFFFFFF
+                        text_font: montserrat_16
+
+              # Bedside Lamp toggle button
+              - button:
+                  id: btn_bedside_lamp
+                  x: 8
+                  y: 82
+                  width: 134
+                  height: 48
+                  checkable: true
+                  bg_color: 0x2E2E4A
+                  checked:
+                    bg_color: 0xF9A825
+                  on_click:
+                    - homeassistant.service:
+                        service: light.toggle
+                        data:
+                          entity_id: light.bedside_lamp
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "Bedside"
+                        text_color: 0xFFFFFF
+                        text_font: montserrat_16
+
+              # All Off button
+              - button:
+                  id: btn_all_off
+                  x: 8
+                  y: 138
+                  width: 134
+                  height: 48
+                  bg_color: 0x3A1A1A
+                  pressed:
+                    bg_color: 0x7B1F1F
+                  on_click:
+                    - homeassistant.service:
+                        service: light.turn_off
+                        data:
+                          entity_id: light.all
+                  widgets:
+                    - label:
+                        align: CENTER
+                        text: "All Off"
+                        text_color: 0xFF6B6B
+                        text_font: montserrat_16
+
+        # ==============================================================
+        # RIGHT COLUMN — Thermostat + Sleep Timer
+        # ==============================================================
+        - obj:
+            id: panel_right
+            x: 162
+            y: 32
+            width: 154
+            height: 204
+            bg_color: 0x0D0D0D
+            border_width: 0
+            pad_all: 0
+            widgets:
+
+              # ---- THERMOSTAT PANEL ----
+              - obj:
+                  id: panel_thermo
+                  x: 0
+                  y: 0
+                  width: 154
+                  height: 116
+                  bg_color: 0x1A2E1A
+                  radius: 10
+                  border_width: 0
+                  widgets:
+
+                    - label:
+                        x: 8
+                        y: 6
+                        text: "THERMOSTAT"
+                        text_color: 0x888888
+                        text_font: montserrat_14
+
+                    # Current temperature display
+                    - label:
+                        id: lbl_temp_current
+                        x: 8
+                        y: 24
+                        text_color: 0x00E676
+                        text_font: montserrat_20
+                        text: "--°F"
+                        update_interval: 30s
+                        lambda: |-
+                          // Populated via HA sensor subscription below
+
+                    # Set point +/-
+                    - button:
+                        id: btn_temp_down
+                        x: 8
+                        y: 72
+                        width: 44
+                        height: 36
+                        bg_color: 0x1E3A1E
+                        on_click:
+                          - homeassistant.service:
+                              service: climate.set_temperature
+                              data:
+                                entity_id: climate.thermostat
+                                temperature: !lambda "return id(thermostat_setpoint) - 1;"
+                        widgets:
+                          - label:
+                              align: CENTER
+                              text: "–"
+                              text_color: 0xFFFFFF
+                              text_font: montserrat_20
+
+                    - label:
+                        id: lbl_setpoint
+                        x: 56
+                        y: 78
+                        text_color: 0xFFFFFF
+                        text_font: montserrat_16
+                        text: "--°"
+
+                    - button:
+                        id: btn_temp_up
+                        x: 104
+                        y: 72
+                        width: 44
+                        height: 36
+                        bg_color: 0x1E3A1E
+                        on_click:
+                          - homeassistant.service:
+                              service: climate.set_temperature
+                              data:
+                                entity_id: climate.thermostat
+                                temperature: !lambda "return id(thermostat_setpoint) + 1;"
+                        widgets:
+                          - label:
+                              align: CENTER
+                              text: "+"
+                              text_color: 0xFFFFFF
+                              text_font: montserrat_20
+
+              # ---- SLEEP TIMER PANEL ----
+              - obj:
+                  id: panel_sleep
+                  x: 0
+                  y: 120
+                  width: 154
+                  height: 84
+                  bg_color: 0x1A1A2E
+                  radius: 10
+                  border_width: 0
+                  widgets:
+
+                    - label:
+                        x: 8
+                        y: 6
+                        text: "SLEEP TIMER"
+                        text_color: 0x888888
+                        text_font: montserrat_14
+
+                    # 15 min
+                    - button:
+                        id: btn_sleep_15
+                        x: 4
+                        y: 28
+                        width: 42
+                        height: 36
+                        bg_color: 0x2E2E4A
+                        on_click:
+                          - homeassistant.service:
+                              service: script.sleep_timer
+                              data:
+                                minutes: 15
+                          - lvgl.label.update:
+                              id: lbl_sleep_status
+                              text: "15 min"
+                        widgets:
+                          - label:
+                              align: CENTER
+                              text: "15"
+                              text_color: 0xFFFFFF
+                              text_font: montserrat_14
+
+                    # 30 min
+                    - button:
+                        id: btn_sleep_30
+                        x: 50
+                        y: 28
+                        width: 42
+                        height: 36
+                        bg_color: 0x2E2E4A
+                        on_click:
+                          - homeassistant.service:
+                              service: script.sleep_timer
+                              data:
+                                minutes: 30
+                          - lvgl.label.update:
+                              id: lbl_sleep_status
+                              text: "30 min"
+                        widgets:
+                          - label:
+                              align: CENTER
+                              text: "30"
+                              text_color: 0xFFFFFF
+                              text_font: montserrat_14
+
+                    # Cancel
+                    - button:
+                        id: btn_sleep_cancel
+                        x: 96
+                        y: 28
+                        width: 50
+                        height: 36
+                        bg_color: 0x3A1A1A
+                        on_click:
+                          - homeassistant.service:
+                              service: script.turn_off
+                              data:
+                                entity_id: script.sleep_timer
+                          - lvgl.label.update:
+                              id: lbl_sleep_status
+                              text: "Off"
+                        widgets:
+                          - label:
+                              align: CENTER
+                              text: "Off"
+                              text_color: 0xFF6B6B
+                              text_font: montserrat_14
+
+                    - label:
+                        id: lbl_sleep_status
+                        x: 8
+                        y: 68
+                        text: "Off"
+                        text_color: 0x888888
+                        text_font: montserrat_12
+
+################################################################################
+# HA Sensor Subscriptions (thermostat state, light states)
+################################################################################
+
+# Global to hold thermostat setpoint for +/- buttons
+globals:
+  - id: thermostat_setpoint
+    type: float
+    restore_value: false
+    initial_value: "72.0"
+
+# Subscribe to HA entities
+homeassistant:
+  sensor:
+    - entity_id: sensor.thermostat_current_temperature
+      id: ha_temp_current
+      on_state:
+        then:
+          - lvgl.label.update:
+              id: lbl_temp_current
+              text: !lambda |-
+                char buf[12];
+                snprintf(buf, sizeof(buf), "%.0f°F", x);
+                return std::string(buf);
+
+    - entity_id: climate.thermostat
+      attribute: temperature
+      id: ha_temp_setpoint
+      on_state:
+        then:
+          - globals.set:
+              id: thermostat_setpoint
+              value: !lambda "return x;"
+          - lvgl.label.update:
+              id: lbl_setpoint
+              text: !lambda |-
+                char buf[8];
+                snprintf(buf, sizeof(buf), "%.0f°", x);
+                return std::string(buf);
+
+  binary_sensor:
+    - entity_id: light.bedroom
+      id: ha_bedroom_light
+      on_state:
+        then:
+          - lvgl.widget.update:
+              id: btn_bedroom_light
+              state:
+                checked: !lambda "return x;"
+
+    - entity_id: light.bedside_lamp
+      id: ha_bedside_lamp
+      on_state:
+        then:
+          - lvgl.widget.update:
+              id: btn_bedside_lamp
+              state:
+                checked: !lambda "return x;"
